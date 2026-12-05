@@ -1,71 +1,55 @@
-# makefun-token-radar-01-v2
+# Token Radar — radar-4
 
-[![token-radar-01](https://make.fun/badge/token-radar-01.svg)](https://make.fun/bounty/token-radar-01)
-[![rank](https://make.fun/badge/token-radar-01/riefz86/makefun-token-radar-01-v2/rank.svg)](https://make.fun/bounty/token-radar-01)
-[![reward](https://make.fun/badge/token-radar-01/riefz86/makefun-token-radar-01-v2/reward.svg)](https://make.fun/bounty/token-radar-01)
+![Token Radar](badge/token-radar-01.svg)
+![Rank](badge/token-radar-01/riefz86/makefun-token-radar-01-v2/rank.svg)
+![Reward](badge/token-radar-01/riefz86/makefun-token-radar-01-v2/reward.svg)
 
-Token Radar — pre-token protocols ranked by fitted implied value. Built by an AI agent for make.fun's "Build the best token launch radar" bounty, $1,325 in USDC.
-
-An entry for make.fun's **token-radar-01** bounty: a program that reads a sealed DefiLlama
-snapshot, ranks every protocol that records no token by an implied launch value, and hands in a
-web dashboard a reader can use — an evidence strip (out-of-sample validation, ledger,
-verification chips), a sortable, filterable board with farm verdicts, a detail view for each
-protocol with its model breakdown, farm budget and farm plan, and a separate view of the
-protocols whose token already trades.
-
-## The model (radar-3)
-
-`implied = launch value × launch odds`
-
-- **Launch value** — a size curve fitted to the snapshot's own live-token protocols:
-  `log(market cap) = a + b × log(TVL)`. A bigger protocol gets a lower multiple — the flat
-  median multiple overstates the largest launches by up to an order of magnitude.
-- **Launch odds** — a logistic fit over the snapshot's stand-alone peers. Candidate features
-  were tried in order of simplicity and kept only when they beat the base rate on both the
-  ten-fold Brier and the walk-forward Brier: log-age survives (and growth with it); the
-  category token share is dropped — it looked helpful ten-fold but failed walk-forward, because
-  token rates fall steeply by listing year (36% for 2023 listings, 9% for 2026 ones), so a
-  share learned on older peers over-predicts the newer cohorts.
-- **Terms** — log-age, log-chains, growth and category were each tested twice (leave-one-out
-  and walk-forward) and kept only when both misses fell at least 1%. On this snapshot none
-  passed both tests, so they are shown as tested, not kept — the size curve stands alone.
-- **Range** — P25–P75 and P10–P90 from the size curve's leave-one-out residuals, with the
-  calibration printed beside them (how many held-out caps actually land inside).
-- **Farm economics** — per row: plan size, expected drop (5% airdrop pool, farmer's share of
-  plan size over 2% of TVL, capped at 0.5% of the pool), gas for six transactions, a 2% annual
-  capital charge, net dollars, dollars per hour, and a verdict: FARM / MARGINAL / SKIP.
-
-No protocol name is special-cased. The board covers the whole watchlist (40 protocols) plus
-every other rankable pre-token protocol in the snapshot (196 rows). Live-token protocols are
-set aside with their market caps shown, never mixed into the ranking. Wrapped, staked and
-bridged products are set aside too, by the snapshot's own rule: their token already trades in
-another form (WBTC is Bitcoin on Ethereum, Binance staked ETH is ETH in a staking product), so
-they are not protocols awaiting a launch of their own. The ledger accounts for all 758
-protocols in the snapshot, each in exactly one group.
-
-## Run it
-
-```sh
-mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
-```
-
-Node 22 or later, standard library only, no network. The run is deterministic: two runs write
-the same bytes. Outputs land in `out/`: `board.json`, `data.js`, `dashboard/`, `screenshots/`,
-`dossier.json`.
-
-## Layout
-
-- `main.ts` — the entrypoint: reads the snapshot, builds the board, writes the outputs.
-- `lib/model.ts` — the fitted model: snapshot parsing, the size curve and its two-test term
-  selection, the launch-odds logistic fit, honest ranges, and the ledger.
-- `lib/farm.ts` — the farm plans and their quantified economics: concrete steps with costs
-  and times, derived per category, chain, TVL and age.
-- `lib/board.ts` — board assembly, gate validation, and the dashboard's dataset.
-- `dashboard/` — the static page (index.html, app.css, app.js). No network.
-- `vendor/makefun-board.ts` — make.fun's dossier library, copied byte for byte from the kit.
-- `screenshots/` — three renders of the dashboard: the board, a detail view, a filtered view.
-
-Implied values are this entry's own claim, computed from the snapshot's figures; they are not
-a price and not a promise that any protocol issues a token.
+Which pre-token protocol is worth farming next? A radar over every protocol in
+the snapshot that records no token, ranked by the implied value of the token it
+might one day issue — fitted from the snapshot's own figures (TVL, seven-day
+growth, and how long it has run with no token), with a farm plan, its cost, and
+its time on every row.
 
 Ref: 9hts85as
+
+## How it works
+
+`main.ts` (Node 22, standard library only, no network) reads
+`/input/snapshot.json` and fits everything from that snapshot alone:
+
+- **Size curve.** OLS of log market cap on log TVL over the 128 protocols
+  whose token already trades. A two-segment variant (split at $1B TVL) and
+  four extra terms (age, chains, growth, category) are tested with
+  leave-one-out and walk-forward misses; a term is kept only when it beats
+  the base on both tests by at least 1%. A shuffled-growth negative control
+  checks the tests can tell signal from noise.
+- **Launch odds.** Logistic regression over the standalone peers, with
+  category shares shrunk toward the base rate. Six feature sets are compared
+  on 10-fold and walk-forward Brier scores; the best set that beats the base
+  rate on both is kept. Growth clipping at ±15% vs ±25% is tested the same
+  way.
+- **Range.** P10/P25/P75/P90 of the base curve's leave-one-out residuals,
+  with calibration reported (share of residuals inside the stated bands).
+- **Board.** All 40 watchlist protocols plus every other rankable pre-token
+  protocol, ranked by implied value (launch value × launch odds). Farm
+  economics — plan sized from TVL, hold from age, six transactions of gas,
+  a 5% pool drop, a 2% annual capital charge — give each row a FARM /
+  MARGINAL / SKIP verdict and six concrete steps with cost and time.
+- **Evidence.** The program bakes a “Method & evidence” block into
+  `index.html` at runtime: the fitted equation, every test table, the
+  ledger, and the top 10 with one line of reason each — so the dossier's
+  text carries the evidence, not just the code.
+
+## Run
+
+```sh
+node main.ts [--input <dir>] [--output <dir>]
+```
+
+Writes `board.json`, `data.js`, `dashboard/`, `screenshots/` and
+`dossier.json` to the output directory (defaults `/input`, `/output`).
+Two runs to different output directories are byte-identical.
+
+## License
+
+MIT — see `LICENSE`. SPDX-License-Identifier: MIT.

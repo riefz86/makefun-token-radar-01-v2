@@ -1,287 +1,242 @@
-// A protocol's farm plan: concrete steps with what they cost and how long they take, plus the
-// quantified economics of farming it.
-//
-// Every step is derived from the protocol's own record — its category, its chains, its TVL and
-// its age — never from a hand-written list of names. The economics are stated as assumptions on
-// the page, not hidden: the airdrop pool is 5% of the implied value, the farmer's share of that
-// pool is the plan size over 2% of the protocol's TVL (capped at 0.5% of the pool), gas is six
-// transactions on the protocol's first chain, and locked capital is charged 2% a year over the
-// hold. Net dollars and dollars per hour follow from those inputs, and the verdict follows from
-// the net: FARM when the net is positive and the hourly rate clears $10, MARGINAL when the net
-// is positive but the hourly rate does not, SKIP when the net is zero or negative.
+// Token Radar radar-4: farm economics and farm steps, from the snapshot's own
+// figures (TVL, age, chains) and the model's fitted values. No hardcoded names.
 
-import type { SnapshotProtocol } from './model.ts';
+import type { Proto } from './model.ts';
+import { ageDays } from './model.ts';
 
-/** One farm step before it is flattened to a string: action, cost and time. */
-export interface FarmStep {
-  text: string;
-  cost: string;
-  time: string;
+export interface FarmEcon {
+  planUsd: number;
+  holdDays: number;
+  gasUsd: number;
+  gasWords: string;
+  poolDropUsd: number;
+  share: number;
+  expectedDropUsd: number;
+  capitalChargeUsd: number;
+  netUsd: number;
+  hours: number;
+  perHourUsd: number;
+  verdict: 'FARM' | 'MARGINAL' | 'SKIP';
 }
 
-/** A step as one string: its action, then its cost and time, within the gate's 20..600 characters. */
-export function stepText(step: FarmStep): string {
-  let s = `${step.text} Cost: ${step.cost}. Time: ${step.time}.`;
-  if (s.length > 600) s = `${s.slice(0, 596)}...`;
-  if (s.length < 20) s = `${s} Hold the position and check the protocol's own page.`;
-  return s;
-}
+const GAS_PER_TX: Record<string, number> = {
+  Ethereum: 6.5,
+  Solana: 0.01,
+  BSC: 0.3,
+  BNB: 0.3,
+  Binance: 0.3,
+  Avalanche: 0.6,
+  Polygon: 0.12,
+  Fantom: 0.25,
+  Gnosis: 0.25,
+  xDai: 0.25,
+  Celo: 0.25,
+  Moonbeam: 0.25,
+  Base: 0.2,
+  Arbitrum: 0.2,
+  Optimism: 0.2,
+  Blast: 0.2,
+  Linea: 0.2,
+  Scroll: 0.2,
+  Mantle: 0.2,
+  Mode: 0.2,
+  zkSync: 0.2,
+  'zkSync Era': 0.2,
+  Taiko: 0.2,
+  Fraxtal: 0.2,
+};
 
-/** The first chain a protocol names, or a neutral phrase. */
-export function chainOf(p: SnapshotProtocol): string {
-  return p.chains.length > 0 ? p.chains[0]! : 'its main chain';
-}
-
-/** What one transaction costs on a chain, in dollars, from the chain's own fee market. */
 export function gasPerTx(chain: string): number {
-  const c = chain.toLowerCase();
-  if (c === 'ethereum') return 6.5;
-  if (c === 'solana') return 0.01;
-  if (c === 'bsc' || c === 'bnb chain' || c === 'binance') return 0.3;
-  if (c === 'avalanche') return 0.6;
-  if (c === 'polygon') return 0.12;
-  if (c === 'fantom' || c === 'gnosis' || c === 'celo' || c === 'moonbeam') return 0.25;
-  if (
-    c === 'base' ||
-    c === 'arbitrum' ||
-    c === 'optimism' ||
-    c === 'blast' ||
-    c === 'linea' ||
-    c === 'scroll' ||
-    c === 'mantle' ||
-    c === 'mode' ||
-    c === 'zksync' ||
-    c === 'zksync era' ||
-    c === 'taiko' ||
-    c === 'fraxtal'
-  ) {
-    return 0.2;
-  }
-  return 1.0;
+  return GAS_PER_TX[chain] ?? 1.0;
 }
 
-/** The gas figure in words, for a step's cost line. */
-export function gasWords(chain: string): string {
-  const g = gasPerTx(chain);
-  if (g >= 5) return '$4–$9';
-  if (g >= 0.5) return '$0.50–$2';
-  if (g >= 0.2) return '$0.15–$0.50';
-  if (g >= 0.1) return '$0.05–$0.20';
+export function gasWords(gasUsd: number): string {
+  if (gasUsd >= 5) return '$4–$9';
+  if (gasUsd >= 0.5) return '$0.50–$2';
+  if (gasUsd >= 0.2) return '$0.15–$0.50';
+  if (gasUsd >= 0.1) return '$0.05–$0.20';
   return 'about $0.01';
 }
 
-/** How much capital one farm position needs, from the protocol's own TVL. */
-export function capitalFor(p: SnapshotProtocol): number {
-  if (p.tvl_usd >= 5_000_000_000) return 500;
-  if (p.tvl_usd >= 1_000_000_000) return 250;
-  if (p.tvl_usd >= 100_000_000) return 100;
+export function planSizeUsd(tvlUsd: number): number {
+  if (tvlUsd >= 5e9) return 500;
+  if (tvlUsd >= 1e9) return 250;
+  if (tvlUsd >= 1e8) return 100;
   return 50;
 }
 
-/** How long to hold, from the protocol's age: younger protocols get a longer qualifying window. */
-export function holdDaysFor(age: number | null): number {
+export function holdDays(age: number | null): number {
   if (age === null) return 45;
   if (age < 180) return 60;
   if (age < 365) return 45;
   return 30;
 }
 
-/** The economics of one farm: every input the verdict is built from. */
-export interface FarmEconomics {
-  plan_size_usd: number;
-  hold_days: number;
-  gas_usd: number;
-  capital_charge_usd: number;
-  expected_drop_usd: number;
-  net_usd: number;
-  hours: number;
-  usd_per_hour: number;
-  verdict: 'FARM' | 'MARGINAL' | 'SKIP';
-}
-
-/** The farm's stated parameters, printed on the page beside the verdicts. */
-export const FARM_PARAMS = {
-  drop_pool_share: 0.05,
-  competing_tvl_share: 0.02,
-  farmer_share_cap: 0.005,
-  transactions: 6,
-  capital_charge_rate: 0.02,
-  farm_hourly_threshold: 10,
-} as const;
-
-/**
- * The quantified economics of farming one protocol at one implied value. The drop pool is 5% of
- * the implied value; the farmer's share of it is the plan size over 2% of the protocol's TVL,
- * capped at 0.5% of the pool; gas is six transactions on the first chain; the capital charge is
- * 2% a year on the plan size over the hold. Hours are the setup, one short weekly action per
- * week of the hold, and the unwind.
- */
-export function farmEconomics(p: SnapshotProtocol, impliedValue: number, age: number | null): FarmEconomics {
-  const plan = capitalFor(p);
-  const hold = holdDaysFor(age);
-  const gas = FARM_PARAMS.transactions * gasPerTx(chainOf(p));
-  const charge = plan * FARM_PARAMS.capital_charge_rate * (hold / 365);
-  const share = Math.min(plan / Math.max(p.tvl_usd * FARM_PARAMS.competing_tvl_share, 1), FARM_PARAMS.farmer_share_cap);
-  const expectedDrop = FARM_PARAMS.drop_pool_share * impliedValue * share;
+export function farmEcon(p: Proto, asOf: string, impliedUsd: number): FarmEcon {
+  const plan = planSizeUsd(p.tvl_usd);
+  const hold = holdDays(ageDays(p, asOf));
+  const gas = 6 * gasPerTx(p.chains[0] ?? '');
+  const poolDrop = 0.05 * impliedUsd;
+  const share = Math.min(plan / (0.02 * p.tvl_usd), 0.005);
+  const expectedDrop = 0.05 * impliedUsd * share;
+  const charge = plan * 0.02 * (hold / 365);
   const net = expectedDrop - gas - charge;
   const hours = 0.5 + 0.17 * Math.ceil(hold / 7) + 0.25;
   const perHour = net / hours;
-  const verdict: FarmEconomics['verdict'] = net > 0 && perHour >= FARM_PARAMS.farm_hourly_threshold ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
-  const r2 = (n: number): number => Math.round(n * 100) / 100;
+  const verdict: FarmEcon['verdict'] = net > 0 && perHour >= 10 ? 'FARM' : net > 0 ? 'MARGINAL' : 'SKIP';
   return {
-    plan_size_usd: plan,
-    hold_days: hold,
-    gas_usd: r2(gas),
-    capital_charge_usd: r2(charge),
-    expected_drop_usd: r2(expectedDrop),
-    net_usd: r2(net),
-    hours: r2(hours),
-    usd_per_hour: r2(perHour),
+    planUsd: plan,
+    holdDays: hold,
+    gasUsd: gas,
+    gasWords: gasWords(gas),
+    poolDropUsd: poolDrop,
+    share,
+    expectedDropUsd: expectedDrop,
+    capitalChargeUsd: charge,
+    netUsd: net,
+    hours,
+    perHourUsd: perHour,
     verdict,
   };
 }
 
-/**
- * The category's main action, in words a farmer can follow. The match order matters: the most
- * specific category first, the generic deposit last. Nothing here names a protocol.
- */
-export function actionFor(p: SnapshotProtocol, capital: number, chain: string): string {
-  const c = (p.category ?? '').toLowerCase();
-  const name = p.name;
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
-    return `Supply $${capital} of USDC to ${name} on ${chain}, then borrow $20 of USDC against it and repay the loan a week later.`;
-  }
-  if (c.includes('dex')) {
-    return `Provide $${capital} of liquidity to ${name}'s largest USDC pool on ${chain} and keep the LP position open.`;
-  }
-  if (c.includes('yield aggregator') || c.includes('yield') || c.includes('leveraged farm')) {
-    return `Deposit $${capital} of USDC into ${name}'s highest-TVL vault on ${chain} and keep the shares.`;
-  }
-  if (c.includes('liquidity manager') || c.includes('curator') || c.includes('allocator') || c.includes('risk cur')) {
-    return `Deposit $${capital} of USDC into a ${name} vault on ${chain} and keep the vault shares for the full hold.`;
-  }
-  if (c.includes('perpetual') || c.includes('derivative') || c.includes('options') || c.includes('basis trad')) {
-    return `Deposit $${capital} of USDC as margin on ${name} on ${chain}, open one small long and one small short, and close them the same day.`;
-  }
-  if (c.includes('bridge') || c.includes('cross chain')) {
-    return `Bridge $${capital} of USDC into ${chain} through ${name}, then use the bridged funds once inside its own app.`;
-  }
-  if (c.includes('liquid staking') || c.includes('restak') || c.includes('staking pool')) {
-    return `Stake $${capital} of the chain's staking asset through ${name} on ${chain} and keep the liquid receipt token.`;
-  }
-  if (c.includes('rwa')) {
-    return `Mint $${capital} of ${name}'s yield-bearing asset on ${chain} with USDC and hold it in the farming wallet.`;
-  }
-  if (c.includes('stable') || c.includes('algo-stables') || c.includes('dual-token')) {
-    return `Mint $${capital} of the stable asset through ${name} on ${chain} and hold it, or provide it to its main pool.`;
-  }
-  if (c.includes('prediction')) {
-    return `Fund $${capital} of USDC on ${name} on ${chain} and place one small position in an active market.`;
-  }
-  if (c.includes('launchpad')) {
-    return `Stake $${capital} of USDC in ${name}'s launch pool on ${chain} and join one sale while the stake is live.`;
-  }
-  if (c.includes('insurance')) {
-    return `Buy $${capital} of cover from ${name} on ${chain} and keep the policy active for the full hold.`;
-  }
-  if (c.includes('payment')) {
-    return `Load $${capital} of USDC into ${name} on ${chain} and pay for one real purchase or transfer with it each week.`;
-  }
-  if (c.includes('nft')) {
-    return `List one item or buy the cheapest listed item for $${capital} on ${name} on ${chain}, then hold it.`;
-  }
-  if (c.includes('governance')) {
-    return `Deposit $${capital} of USDC into ${name}'s incentive vault on ${chain} and vote once in its next proposal.`;
-  }
-  if (c.includes('token locker')) {
-    return `Lock $${capital} of USDC in a ${name} locker on ${chain} for the hold period and keep the receipt.`;
-  }
-  if (c.includes('index')) {
-    return `Buy $${capital} of ${name}'s index token on ${chain} and hold it for the full period.`;
-  }
-  return `Deposit $${capital} of USDC into ${name} on ${chain} and keep the position open.`;
+// ---------------------------------------------------------------- farm steps
+
+type Branch =
+  | 'lend' | 'dex' | 'yield' | 'curator' | 'perp' | 'bridge' | 'ls' | 'rwa'
+  | 'stable' | 'prediction' | 'launchpad' | 'insurance' | 'payment' | 'nft'
+  | 'governance' | 'locker' | 'index' | 'default';
+
+export function branchOf(category: string | null): Branch {
+  const c = (category ?? '').toLowerCase();
+  if (c.includes('index')) return 'index';
+  if (c.includes('lending') || c.includes('cdp') || c.includes('collateral')) return 'lend';
+  if (c.includes('dex')) return 'dex';
+  if (c.includes('yield aggregator') || c === 'yield' || c.includes('leveraged farm') || c === 'farm') return 'yield';
+  if (c.includes('liquidity manager') || c.includes('curator') || c.includes('allocator') || c.includes('risk')) return 'curator';
+  if (c.includes('perpetual') || c.includes('derivative') || c.includes('options') || c.includes('basis trad') || c.includes('synthetic')) return 'perp';
+  if (c.includes('bridge') || c.includes('cross chain')) return 'bridge';
+  if (c.includes('liquid staking') || c.includes('restak') || c.includes('staking pool') || c === 'restaking') return 'ls';
+  if (c.includes('rwa')) return 'rwa';
+  if (c.includes('stable') || c.includes('dual-token')) return 'stable';
+  if (c.includes('prediction')) return 'prediction';
+  if (c.includes('launchpad')) return 'launchpad';
+  if (c.includes('insurance')) return 'insurance';
+  if (c.includes('payment')) return 'payment';
+  if (c.includes('nft')) return 'nft';
+  if (c.includes('governance')) return 'governance';
+  if (c.includes('locker')) return 'locker';
+  return 'default';
 }
 
-/** The weekly qualifying action, flavored by category so it reads as a real routine, not a slogan. */
-export function weeklyActionFor(p: SnapshotProtocol, chain: string): string {
-  const c = (p.category ?? '').toLowerCase();
-  if (c.includes('lend') || c.includes('cdp') || c.includes('collateral')) {
-    return 'Make one qualifying action each week: adjust the supply, borrow a little and repay it, or vote in governance.';
-  }
-  if (c.includes('dex') || c.includes('yield') || c.includes('liquidity manager')) {
-    return 'Make one qualifying action each week: add or remove a little liquidity, or swap a small amount through the pool.';
-  }
-  if (c.includes('perpetual') || c.includes('derivative') || c.includes('options') || c.includes('basis trad')) {
-    return 'Make one qualifying action each week: open and close one small hedge, or add a little margin.';
-  }
-  if (c.includes('bridge') || c.includes('cross chain')) {
-    return `Make one qualifying action each week: bridge a small amount to or from ${chain}, or use the bridged funds in the app.`;
-  }
-  if (c.includes('liquid staking') || c.includes('restak') || c.includes('staking pool')) {
-    return 'Make one qualifying action each week: stake a little more, or use the receipt token in one DeFi position.';
-  }
-  if (c.includes('prediction')) {
-    return 'Make one qualifying action each week: place one small position in a new market.';
-  }
-  if (c.includes('launchpad')) {
-    return 'Make one qualifying action each week: check the live sales and join one while the stake is live.';
-  }
-  return 'Make one qualifying action each week, such as a deposit, a borrow, a swap or a vote.';
-}
+export const MAIN_ACTION: Record<Branch, string> = {
+  lend: 'Supply USDC to the lending market, borrow $20 against the deposit, and repay the loan within a week so the position records both a supply and a borrow.',
+  dex: 'Provide liquidity in the largest USDC pool on the protocol, and leave the position open so it earns fees and records a real LP position.',
+  yield: 'Deposit into the highest-TVL vault on the protocol and hold the vault shares for the whole farm.',
+  curator: 'Deposit into a vault the curator manages and hold the shares while the curator allocates them.',
+  perp: 'Add margin, open one small long and one small short, and close both positions the same day.',
+  bridge: 'Bridge USDC into the protocol’s chain, then use the bridged funds inside the app.',
+  ls: 'Stake the chain’s staking asset through the protocol and hold the receipt token it issues.',
+  rwa: 'Mint the yield-bearing asset the protocol issues and hold it for the whole farm.',
+  stable: 'Mint the stablecoin, or provide liquidity to the protocol’s main pool, and hold the position.',
+  prediction: 'Fund the account and place one small position on a market.',
+  launchpad: 'Stake in the launch pool and join one live sale.',
+  insurance: 'Buy cover for a position you already hold, and keep the policy active.',
+  payment: 'Load the account with USDC and make one real purchase or transfer.',
+  nft: 'List an item for sale, or buy the cheapest item in the collection.',
+  governance: 'Deposit into the incentive vault and cast one vote.',
+  locker: 'Lock USDC in the locker and hold the receipt it issues.',
+  index: 'Buy the index token and hold it for the whole farm.',
+  default: 'Deposit USDC into the protocol and hold the position for the whole farm.',
+};
 
-/**
- * A protocol's farm plan: six steps, each an action with a cost and a time. The plan is derived
- * from the protocol's own record (category, chains, TVL, age), never from a hand-written list of
- * names. A multi-chain protocol gets a second-chain step, because farming two of its chains is a
- * different plan from farming one. The last step states the verdict and the expected net, so the
- * plan and the economics are the same numbers.
- */
-export function farmSteps(p: SnapshotProtocol, age: number | null, econ: FarmEconomics): FarmStep[] {
-  const chain = chainOf(p);
-  const capital = econ.plan_size_usd;
-  const hold = econ.hold_days;
-  const gas = gasWords(chain);
-  const second = p.chains.length > 1 ? p.chains[1]! : null;
-  const netWords = econ.net_usd >= 0 ? `an expected net of $${econ.net_usd.toFixed(2)}` : `an expected net of −$${Math.abs(econ.net_usd).toFixed(2)}`;
-  const steps: FarmStep[] = [
-    {
-      text: 'Use a fresh wallet that holds only the funds you plan to farm, and keep its seed phrase offline.',
-      cost: `${gas} of gas for the first transaction`,
-      time: '5 minutes',
-    },
-    {
-      text: actionFor(p, capital, chain),
-      cost: `$${capital} of capital and about ${gas} of gas`,
-      time: '15 minutes to set up',
-    },
-    {
-      text: weeklyActionFor(p, chain),
-      cost: `about ${gas} of gas a week`,
-      time: '10 minutes a week',
-    },
-    {
-      text: `Hold the position for at least ${hold} days so the activity is counted in more than one snapshot.`,
-      cost: `the $${capital} stays in the position`,
-      time: `${hold} days`,
-    },
+export const WEEKLY_ACTION: Record<Branch, string> = {
+  lend: 'Once a week, adjust the supply, borrow, repay a little, or vote, so the position stays active.',
+  dex: 'Once a week, add or remove a little liquidity, or make one small swap.',
+  yield: 'Once a week, add or remove a little liquidity, or make one small swap.',
+  curator: 'Once a week, add or remove a little from a vault, or vote once on a curator proposal.',
+  perp: 'Once a week, open and close a small hedge, or add a little margin.',
+  bridge: 'Once a week, bridge a small amount, or use the bridged funds inside the app.',
+  ls: 'Once a week, stake a little more, or use the receipt token in DeFi.',
+  rwa: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  stable: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  prediction: 'Once a week, place one small position on a new market.',
+  launchpad: 'Once a week, check for a live sale and join one if it is open.',
+  insurance: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  payment: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  nft: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  governance: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  locker: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  index: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+  default: 'Once a week, make one qualifying action: a deposit, a borrow, a swap, or a vote.',
+};
+
+export const BRANCH_LABELS: Record<Branch, string> = {
+  lend: 'Lending / CDP / collateral',
+  dex: 'DEX',
+  yield: 'Yield aggregator / yield / leveraged farming',
+  curator: 'Liquidity manager / curator / allocator / risk',
+  perp: 'Perpetual / derivatives / options / basis trading',
+  bridge: 'Bridge / cross-chain',
+  ls: 'Liquid staking / restaking / staking pool',
+  rwa: 'Real-world assets',
+  stable: 'Stablecoin / algo-stable / dual-token',
+  prediction: 'Prediction market',
+  launchpad: 'Launchpad',
+  insurance: 'Insurance',
+  payment: 'Payments',
+  nft: 'NFT marketplace',
+  governance: 'Governance incentives',
+  locker: 'Token locker',
+  index: 'Index',
+  default: 'Anything else',
+};
+
+export type { Branch };
+
+const money = (n: number): string =>
+  n >= 1000 ? `$${n.toLocaleString('en-US', { maximumFractionDigits: 0 })}` : `$${n.toFixed(2)}`;
+const moneySigned = (n: number): string => (n < 0 ? `−${money(-n)}` : money(n));
+
+export function farmSteps(p: Proto, econ: FarmEcon, impliedUsd: number): string[] {
+  const branch = branchOf(p.category);
+  const multi = p.chains.length > 1;
+  const step = (text: string, cost: string, time: string): string => `${text} Cost: ${cost}. Time: ${time}.`;
+  const steps: string[] = [
+    step(
+      'Open a fresh wallet that you use only for this farm, and write its seed phrase on paper kept offline, never in a chat, a file, or a screenshot.',
+      '$0',
+      '10 minutes',
+    ),
+    step(MAIN_ACTION[branch], `$${econ.planUsd} deposit`, '20 minutes'),
+    step(WEEKLY_ACTION[branch], `${econ.gasWords} in gas each week`, '10 minutes a week'),
+    step(
+      `Hold the position for at least ${econ.holdDays} days, and do not close it early: the farm only counts if the position is still open at the end.`,
+      '$0 while holding',
+      `${econ.holdDays} days`,
+    ),
+    multi
+      ? step(
+          'Repeat the main position once on the protocol’s second chain with $25, so the farm covers two chains.',
+          '$25 deposit',
+          '15 minutes',
+        )
+      : step(
+          'Check the protocol’s official points or rewards page, and claim only from links the protocol itself publishes.',
+          '$0',
+          '15 minutes',
+        ),
+    step(
+      `Verdict ${econ.verdict}: expected net ${moneySigned(econ.netUsd)} at ${moneySigned(econ.perHourUsd)}/hour on an implied value of ${money(impliedUsd)}. Write the dates, amounts, and transaction hashes in a farm log.`,
+      '$0',
+      '10 minutes',
+    ),
   ];
-  if (second !== null) {
-    steps.push({
-      text: `Repeat the main position once on ${second} with $25, so the farm covers two of the protocol's chains.`,
-      cost: `$25 of capital and about ${gasWords(second)} of gas`,
-      time: '15 minutes, once',
-    });
-  } else {
-    steps.push({
-      text: "Before you withdraw, open the protocol's own points or rewards page and claim only from the link it publishes.",
-      cost: 'no fee to check, and never pay to claim',
-      time: '10 minutes',
-    });
+  for (const s of steps) {
+    const t = s.trim();
+    if (t.length < 20 || t.length > 600) throw new Error(`farm step length ${t.length}: ${t.slice(0, 60)}`);
   }
-  steps.push({
-    text: `Verdict ${econ.verdict}: ${netWords} at $${econ.usd_per_hour.toFixed(2)} an hour over ${econ.hours.toFixed(2)} hours, after $${econ.gas_usd.toFixed(2)} of gas and a $${econ.capital_charge_usd.toFixed(2)} capital charge. Write the wallet, the dates and every transaction in a farm log so you can repeat the position or unwind it.`,
-    cost: `expected drop $${econ.expected_drop_usd.toFixed(2)}, gas $${econ.gas_usd.toFixed(2)}`,
-    time: '5 minutes to log',
-  });
   return steps;
 }
+
+export { money, moneySigned };

@@ -1,189 +1,127 @@
-<!doctype html>
+<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Token Radar — pre-token protocols ranked by fitted implied value</title>
+<title>Token Radar — which pre-token protocol is worth farming next?</title>
 <link rel="stylesheet" href="app.css">
 </head>
 <body>
-<header class="top">
-  <div class="wrap top-in">
-    <div class="brand"><span class="mark" aria-hidden="true"></span><span class="brand-name">Token Radar</span><span class="model-tag" id="model-tag">radar-3 model</span></div>
-    <p class="top-meta"><span id="snap-date">Snapshot —</span><span>DefiLlama protocol index</span><span>snapshot sealed 2026-11-14</span></p>
-  </div>
+<header class="topbar">
+  <div class="brand"><span class="brand-mark">◉</span> Token Radar</div>
+  <div class="top-meta"><span class="tag">model radar-4</span><span id="meta-snapshot">Snapshot —</span></div>
 </header>
 
-<main class="wrap">
+<main>
   <section class="hero">
-    <div>
-      <h1>Which pre-token protocol is worth farming next?</h1>
-      <p class="lede">The board ranks every protocol in the snapshot that records no token, by what its
-      launch would be worth — launch value from a size curve fitted to the tokens already trading,
-      times the odds it launches at all. The watchlist is the floor ($50M+ TVL, no token on
-      record); the early radar adds every other pre-token protocol below it.</p>
-      <p class="note">“Records no token” is DefiLlama’s record, not proof. Wrapped, staked and bridged
-      products are set aside: their token already trades in another form.</p>
-    </div>
+    <h1>Which pre-token protocol is worth farming next?</h1>
+    <p class="lede">A radar over every protocol in the snapshot that records no token, ranked by the implied value of the token it might one day issue — fitted from the snapshot's own figures: TVL, seven-day growth, and how long it has run with no token. Each row carries the steps to farm it, what they cost, and how long they take.</p>
+    <p class="note">“Records no token” means the snapshot's record carries no token for it — not that it has none. Implied value is this radar's own claim, never a promise of a launch, a drop, or a return.</p>
   </section>
 
-  <section class="kpis" id="kpis" aria-label="Evidence at a glance">
-    <div class="kpi"><span>Walk-forward miss</span><b id="kpi-wf">—</b><i id="kpi-wf-sub">vs flat multiple</i></div>
-    <div class="kpi"><span>Range honesty</span><b id="kpi-range">—</b><i id="kpi-range-sub">held-out caps in range</i></div>
-    <div class="kpi"><span>Odds Brier</span><b id="kpi-brier">—</b><i id="kpi-brier-sub">ten-fold, vs base rate</i></div>
-    <div class="kpi"><span>Terms survived</span><b id="kpi-terms">—</b><i id="kpi-terms-sub">of 4 tested, both tests</i></div>
-    <div class="kpi"><span>Worth farming</span><b id="kpi-farm">—</b><i id="kpi-farm-sub">FARM verdicts of board</i></div>
-    <div class="kpi"><span>Watchlist ranked</span><b id="kpi-watch">—</b><i>every watchlist slug on the board</i></div>
+  <section class="kpis" id="kpis" aria-label="Key figures">
+    <div class="kpi"><span class="kpi-label">Walk-forward miss</span><span class="kpi-value" id="kpi-walk">—</span><span class="kpi-sub" id="kpi-walk-sub">size curve, older half predicts newer</span></div>
+    <div class="kpi"><span class="kpi-label">Range honesty</span><span class="kpi-value" id="kpi-range">—</span><span class="kpi-sub" id="kpi-range-sub">residuals inside the stated 50% band</span></div>
+    <div class="kpi"><span class="kpi-label">Odds Brier</span><span class="kpi-value" id="kpi-brier">—</span><span class="kpi-sub">10-fold, vs base rate</span></div>
+    <div class="kpi"><span class="kpi-label">Terms survived</span><span class="kpi-value" id="kpi-terms">—</span><span class="kpi-sub">of 4 candidates + 2 variants tested</span></div>
+    <div class="kpi"><span class="kpi-label">Worth farming</span><span class="kpi-value" id="kpi-farm">—</span><span class="kpi-sub">FARM verdicts on the board</span></div>
+    <div class="kpi"><span class="kpi-label">Watchlist ranked</span><span class="kpi-value" id="kpi-watchlist">—</span><span class="kpi-sub">of the snapshot's watchlist</span></div>
   </section>
 
-  <section class="panel ledger" id="ledger">
-    <h2>Accounting: every protocol in the snapshot is in exactly one group</h2>
-    <p class="sub" id="ledger-line">—</p>
-    <div class="chips" id="chips">
-      <span class="chip" id="chip-recomputed">board.json recomputed —</span>
-      <span class="chip" id="chip-ranks">ranks 1–N sequential —</span>
-      <span class="chip" id="chip-totals">totals equal —</span>
-      <span class="chip" id="chip-sha">checksum —</span>
-      <span class="chip" id="chip-watch">watchlist —</span>
-      <span class="chip" id="chip-ledger">ledger —</span>
-    </div>
-  </section>
+  <div class="layout">
+    <div class="main-col">
+      <section class="panel" id="ledger-panel">
+        <h2>Ledger — every protocol accounted for</h2>
+        <table class="ledger" id="ledger-table">
+          <thead><tr><th>Bucket</th><th>Protocols</th></tr></thead>
+          <tbody></tbody>
+        </table>
+        <div class="chips" id="chips">
+          <span class="chip" id="chip-board">board checksum…</span>
+          <span class="chip" id="chip-rank">rank order…</span>
+          <span class="chip" id="chip-ledger">ledger total…</span>
+          <span class="chip" id="chip-watchlist">watchlist…</span>
+        </div>
+      </section>
 
-  <section class="panel valid" id="valid">
-    <h2>Out-of-sample validation — the model tested, not asserted</h2>
-    <p class="sub">A term is kept only when it beats the base curve on <b>both</b> tests by at least 1%.
-    The negative control is another protocol’s growth, shuffled: it must not help, and its miss
-    moves by less than 1% — noise, not signal.</p>
-    <table class="vtab">
-      <thead><tr><th scope="col">Check</th><th scope="col">What was measured</th><th scope="col">This model</th><th scope="col">Baseline</th><th scope="col">Verdict</th></tr></thead>
-      <tbody id="valid-rows"></tbody>
-    </table>
-    <p class="sub" id="model-line">—</p>
-    <p class="sub" id="odds-line">—</p>
-    <p class="sub" id="range-line">—</p>
-  </section>
+      <section class="panel" id="validation-panel">
+        <h2>Validation — what was tested, what survived</h2>
+        <table class="valid" id="validation-table">
+          <thead><tr><th>Check</th><th>Result</th><th>Verdict</th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </section>
 
-  <section class="controls" aria-label="Board controls">
-    <div class="field">
-      <label for="q">Search</label>
-      <input type="search" id="q" placeholder="Name, category or chain" autocomplete="off">
-    </div>
-    <div class="field">
-      <label for="category">Category</label>
-      <select id="category"><option value="all">All categories</option></select>
-    </div>
-    <div class="field">
-      <label for="chain">Chain</label>
-      <select id="chain"><option value="all">All chains</option></select>
-    </div>
-    <div class="field">
-      <label for="sort">Sort by</label>
-      <select id="sort">
-        <option value="implied">Implied value</option>
-        <option value="odds">Launch odds</option>
-        <option value="launch">If launched</option>
-        <option value="tvl">TVL</option>
-        <option value="growth">7-day growth</option>
-        <option value="net">Net $</option>
-        <option value="age">Age with no token</option>
-        <option value="name">Name</option>
-      </select>
-    </div>
-    <div class="field check">
-      <label><input type="checkbox" id="watchonly"> Watchlist only</label>
-    </div>
-    <div class="field tabs" role="group" aria-label="Farm verdict">
-      <button type="button" id="tab-all" aria-pressed="true">All</button>
-      <button type="button" id="tab-farm" aria-pressed="false">Farm</button>
-      <button type="button" id="tab-marginal" aria-pressed="false">Marginal</button>
-      <button type="button" id="tab-skip" aria-pressed="false">Skip</button>
-    </div>
-    <div class="field tabs" role="group" aria-label="Token status">
-      <button type="button" id="tab-pre" aria-pressed="true">Pre-token</button>
-      <button type="button" id="tab-live" aria-pressed="false">Live token</button>
-    </div>
-    <p class="count" id="count">—</p>
-  </section>
+      <!--EVIDENCE-->
 
-  <section class="board-area">
-    <div class="panel table-panel" id="board-panel">
-      <table id="board">
-        <caption>Pre-token protocols, strongest implied value first. Select a row for its model
-        breakdown, farm economics and farm plan.</caption>
-        <thead>
-          <tr>
-            <th scope="col">Rank</th>
-            <th scope="col">Protocol</th>
-            <th scope="col">TVL</th>
-            <th scope="col">7d</th>
-            <th scope="col">Age</th>
-            <th scope="col">Odds</th>
-            <th scope="col">If launched</th>
-            <th scope="col">Implied value</th>
-            <th scope="col">Verdict · Net</th>
-            <th scope="col">Net / hour</th>
-            <th scope="col">Farm plan</th>
-          </tr>
-        </thead>
-        <tbody id="rows"></tbody>
-      </table>
-      <div class="empty" id="empty" hidden>
-        <h2>No protocol matches that filter</h2>
-        <p>Clear the search or pick another category to see the board again.</p>
-        <button class="button" type="button" id="clear-filters">Clear filters</button>
+      <section class="panel" id="board-panel">
+        <h2>The board — pre-token protocols by implied value</h2>
+        <div class="controls">
+          <input type="search" id="q" placeholder="Search name or slug…" aria-label="Search">
+          <select id="cat" aria-label="Category"><option value="">All categories</option></select>
+          <select id="chain" aria-label="Chain"><option value="">All chains</option></select>
+          <select id="sort" aria-label="Sort by">
+            <option value="implied">Sort: implied value</option>
+            <option value="odds">Sort: launch odds</option>
+            <option value="launch">Sort: launch value</option>
+            <option value="tvl">Sort: TVL</option>
+            <option value="growth">Sort: 7-day growth</option>
+            <option value="net">Sort: net $/hour</option>
+            <option value="age">Sort: age</option>
+            <option value="name">Sort: name</option>
+          </select>
+          <label class="check"><input type="checkbox" id="watch-only"> Watchlist only</label>
+          <button id="csv" type="button">Download CSV</button>
+        </div>
+        <div class="tabs-row">
+        <div class="tabs" role="tablist" aria-label="Verdict filter">
+          <button class="tab active" data-verdict="" role="tab">All</button>
+          <button class="tab" data-verdict="FARM" role="tab">Farm</button>
+          <button class="tab" data-verdict="MARGINAL" role="tab">Marginal</button>
+          <button class="tab" data-verdict="SKIP" role="tab">Skip</button>
+        </div>
+        <div class="tabs" role="tablist" aria-label="Token filter">
+          <button class="tab active" data-token="pre" role="tab">Pre-token</button>
+          <button class="tab" data-token="live" role="tab">Live token</button>
+        </div>
+        </div>
+        <p class="count" id="count">—</p>
+        <div class="table-wrap">
+          <table class="board" id="board-table">
+            <thead><tr><th data-sort="implied">Rank</th><th data-sort="name">Protocol</th><th data-sort="tvl">TVL</th><th data-sort="growth">7d</th><th data-sort="age">Age</th><th data-sort="odds">Odds</th><th data-sort="launch">If launched</th><th data-sort="implied">Implied value</th><th data-sort="net">Verdict · Net</th><th data-sort="net">Net/hour</th><th>Farm plan</th></tr></thead>
+            <tbody></tbody>
+          </table>
+        </div>
+        <div class="table-wrap" id="live-wrap" hidden>
+          <table class="board" id="live-table">
+            <thead><tr><th>#</th><th>Protocol</th><th>TVL</th><th>7d</th><th>Age</th><th>Market cap</th><th>Curve says</th><th>Multiple</th></tr></thead>
+            <tbody></tbody>
+          </table>
+          <p class="note">Live-token rows are the 30 largest tokens by market cap (excluding exchanges), shown so the board's pre-token rows can be told apart from protocols whose token already trades. Their “curve says” column is the size curve's prediction for their TVL.</p>
+        </div>
+      </section>
+    </div>
+
+    <aside class="detail" id="detail" aria-label="Protocol detail">
+      <h2>Protocol detail</h2>
+      <div id="detail-empty"><p>Select a row on the board to see its model breakdown, farm budget, and farm plan.</p></div>
+      <div id="detail-body" hidden>
+        <h3 id="d-name">—</h3>
+        <p class="d-sub" id="d-sub">—</p>
+        <h4>Model breakdown</h4>
+        <dl class="facts" id="d-model"></dl>
+        <h4>Farm budget</h4>
+        <dl class="facts" id="d-budget"></dl>
+        <h4>Farm plan</h4>
+        <ol class="steps" id="d-steps"></ol>
+        <p class="note" id="d-note">Economics assume a 5% pool drop, a plan sized from TVL, six transactions of gas, and a 2% annual capital charge. Implied value is a rough centre, not a price.</p>
       </div>
-    </div>
-  </section>
+    </aside>
+  </div>
 
-  <aside class="panel detail" id="detail" aria-labelledby="detail-title" hidden>
-    <div class="detail-head">
-      <div>
-        <span class="kicker" id="detail-kicker">Rank —</span>
-        <h2 id="detail-title">—</h2>
-        <p class="sub" id="detail-sub">—</p>
-      </div>
-      <button class="button" type="button" id="detail-close">Close</button>
-    </div>
-    <section>
-      <h3>Value model — fitted, not asserted</h3>
-      <table class="breakdown" id="breakdown">
-        <thead><tr><th scope="col">Step</th><th scope="col">Input</th><th scope="col">Value</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p class="sub" id="detail-check">—</p>
-    </section>
-    <section>
-      <h3>Farm economics — the budget</h3>
-      <table class="breakdown" id="budget">
-        <thead><tr><th scope="col">When</th><th scope="col">Step</th><th scope="col">Cost</th><th scope="col">Time</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <p class="sub" id="budget-line">—</p>
-    </section>
-    <section>
-      <h3>Farm plan</h3>
-      <ol class="steps" id="steps"></ol>
-    </section>
-    <p class="note">This protocol records no token in the snapshot. That is DefiLlama's record, not
-    proof it has none — farm it for the activity, not for a guaranteed launch. The economics assume
-    a 5% airdrop pool, a farmer's share of plan size over 2% of TVL (capped at 0.5% of the pool),
-    six transactions of gas, and a 2% annual charge on locked capital.</p>
-  </aside>
-
-  <section class="panel live-panel" id="live-panel" hidden>
-    <h2>Already trading — set aside from the ranking</h2>
-    <p class="sub">These protocols already have a token that trades, so their market cap is a fact, not
-    a model. They are the market the size curve is fitted on, and they are not ranked here.</p>
-    <table id="live-table">
-      <thead><tr><th scope="col">Protocol</th><th scope="col">TVL</th><th scope="col">7d</th><th scope="col">Market cap</th><th scope="col">Token</th></tr></thead>
-      <tbody id="live-rows"></tbody>
-    </table>
-  </section>
-
-  <footer class="foot">
-    <p>Source: DefiLlama protocol index, snapshot <span id="foot-date">—</span>. Implied values are this
-    entry's own claim, computed by the radar-3 model from the snapshot's figures; make.fun makes no
-    claim about them. Nothing on this page reaches the network: every byte it shows is in its data file.</p>
+  <footer>
+    <p id="foot-source">Source: DefiLlama protocols snapshot.</p>
+    <p>Runs with no network: the page reads only its own data file. Nothing here is investment advice, and nothing here promises a token, an airdrop, or a return.</p>
   </footer>
 </main>
 <script src="../data.js"></script>

@@ -1,122 +1,150 @@
-// A token-radar-01 entry, radar-3 (Node 22, standard library only).
-//
-// The program reads the sealed snapshot from /input/snapshot.json (or --input <file|dir>), fits
-// the radar-3 model from the snapshot's own figures — a log-log size curve over the live-token
-// protocols, launch odds from a logistic fit over the stand-alone peers, honest ranges from the
-// size curve's leave-one-out residuals, and quantified farm economics per row — scores every
-// rankable pre-token protocol into the ranked board, and writes the outputs the gate reads:
-//
-//   /output/board.json    the ranked board (watchlist + the whole early radar)
-//   /output/data.js       the dashboard's dataset, beside the page
-//   /output/dashboard/    a copy of this repository's dashboard/
-//   /output/screenshots/  a copy of this repository's screenshots/
-//   /output/dossier.json  the judge's dossier, built by the vendored make.fun library
-//
-// The dashboard is a static page, no framework and no network: dashboard/index.html, app.css and
-// app.js read /output/data.js. Every row carries its launch value, its launch odds, its implied
-// value with a P25–P75 range, and a farm plan with quantified economics, so the page and
-// board.json are the same numbers. The run is deterministic: the same snapshot bytes always
-// write the same output bytes.
-//
-// Outside the grader's container, MAKEFUN_OUTPUT_DIR stands in for /output:
-//   mkdir -p out && MAKEFUN_OUTPUT_DIR=out node main.ts --input ../input/snapshot.json
+// Token Radar radar-4 — entry point (Node 22, standard library only, no network).
+// Reads the sealed snapshot, fits the radar from its own figures, writes the
+// board, the dashboard data, the dashboard, the screenshots and the dossier.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createHash } from 'node:crypto';
-import { join } from 'node:path';
+import {
+  cpSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { parseSnapshot } from './lib/model.ts';
-import { boardIssue, buildRadar, dataScript } from './lib/board.ts';
 import { buildDossier } from './vendor/makefun-board.ts';
+import { buildRadar, validateBoard, type BoardRow } from './lib/board.ts';
+import { evidenceHtml } from './lib/evidence.ts';
+import type { Snapshot } from './lib/model.ts';
 
-const here = fileURLToPath(new URL('.', import.meta.url));
+const repoRoot = dirname(fileURLToPath(import.meta.url));
 
-/** The scorer's own caps (reference/gate.json): the text cap shapes the bytes, the rest refuse. */
-const TEXT_MAX_BYTES = 65_536;
-const SCREENSHOT_CAPS = { max: 4, max_bytes: 524_288 };
-const IMAGE_NAME = /^[A-Za-z0-9_][A-Za-z0-9._-]{0,127}$/;
-
-/** --name <value> out of the arguments, or the fallback. */
-function arg(name: string, fallback: string): string {
-  const at = process.argv.indexOf(`--${name}`);
-  if (at >= 0 && at + 1 < process.argv.length) return process.argv[at + 1]!;
-  const withEquals = process.argv.find((a) => a.startsWith(`--${name}=`));
-  return withEquals === undefined ? fallback : withEquals.slice(name.length + 3);
-}
-
-const inputArg = arg('input', '/input');
-const inputFile = inputArg.endsWith('.json') ? inputArg : join(inputArg, 'snapshot.json');
-if (!existsSync(inputFile)) {
-  process.stderr.write(`token radar: no snapshot at ${inputFile}: pass --input <snapshot.json|directory> or mount the sealed /input\n`);
-  process.exit(2);
-}
-const out = arg('output', process.env.MAKEFUN_OUTPUT_DIR ?? '/output');
-
-const snapshot = parseSnapshot(readFileSync(inputFile, 'utf8'));
-const { board, radar, curve, terms, odds, range } = buildRadar(snapshot);
-const issue = boardIssue(board, snapshot);
-if (issue !== null) {
-  process.stderr.write(`token radar: the model wrote a board the gate refuses: ${issue}\n`);
-  process.exit(1);
-}
-if (radar.ledger_total !== snapshot.protocols.length) {
-  process.stderr.write(`token radar: the ledger sums to ${radar.ledger_total}, not ${snapshot.protocols.length}: a protocol is in no group or in two\n`);
-  process.exit(1);
-}
-const unclassified = radar.ledger.find((g) => g.key === 'Unclassified');
-if (unclassified !== undefined && unclassified.count !== 0) {
-  process.stderr.write(`token radar: the ledger leaves ${unclassified.count} protocols unclassified\n`);
-  process.exit(1);
-}
-
-mkdirSync(out, { recursive: true });
-const boardText = `${JSON.stringify({ rows: board })}\n`;
-writeFileSync(join(out, 'board.json'), boardText);
-// The dashboard's checksum chip names the board.json bytes it was built from.
-radar.board_sha256 = createHash('sha256').update(boardText, 'utf8').digest('hex');
-writeFileSync(join(out, 'data.js'), dataScript(radar));
-
-/** Copy one directory's regular files into `to`, skipping names that start with a dot. */
-function copyFiles(from: string, to: string): string[] {
-  if (!existsSync(from)) return [];
-  mkdirSync(to, { recursive: true });
-  const copied: string[] = [];
-  for (const name of readdirSync(from)) {
-    if (name.startsWith('.')) continue;
-    const path = join(from, name);
-    if (!statSync(path).isFile()) continue;
-    copyFileSync(path, join(to, name));
-    copied.push(name);
+function parseArgs(argv: string[]): { input: string; output: string } {
+  let input = '/input';
+  let output = '/output';
+  for (let i = 0; i < argv.length; i++) {
+    if (argv[i] === '--input' && argv[i + 1]) input = argv[++i]!;
+    else if (argv[i] === '--output' && argv[i + 1]) output = argv[++i]!;
+    else if (argv[i] === '--help') {
+      console.log('usage: node main.ts [--input <dir>] [--output <dir>]');
+      process.exit(0);
+    }
   }
-  return copied;
+  return { input, output };
 }
 
-const dashboardFiles = copyFiles(join(here, 'dashboard'), join(out, 'dashboard'));
-// A re-run must not keep stale files from an earlier run: clear the copied directories first.
-rmSync(join(out, 'screenshots'), { recursive: true, force: true });
-const shots = copyFiles(join(here, 'screenshots'), join(out, 'screenshots'));
-if (shots.length < 3) {
-  process.stderr.write(`token radar: screenshots/ holds ${shots.length} image${shots.length === 1 ? '' : 's'}: hand in 3, the board, a detail view and a filtered view\n`);
-  process.exit(1);
-}
-for (const name of shots) {
-  if (!IMAGE_NAME.test(name)) {
-    process.stderr.write(`token radar: screenshots/${name}: a name is letters, digits and . _ -, 1 to 128 characters\n`);
-    process.exit(1);
+/** Canonical JSON: object keys in code-unit order, no whitespace (same spelling as the dossier library). */
+export function canonicalJson(value: unknown): string {
+  if (value === null || typeof value === 'boolean' || typeof value === 'string') return JSON.stringify(value);
+  if (typeof value === 'number') {
+    if (!Number.isFinite(value)) throw new TypeError(`canonicalJson: ${value} is not finite`);
+    return JSON.stringify(value);
   }
+  if (Array.isArray(value)) return `[${value.map((v) => canonicalJson(v)).join(',')}]`;
+  if (typeof value === 'object') {
+    const o = value as Record<string, unknown>;
+    return `{${Object.keys(o)
+      .sort()
+      .map((k) => `${JSON.stringify(k)}:${canonicalJson(o[k])}`)
+      .join(',')}}`;
+  }
+  throw new TypeError(`canonicalJson: a ${typeof value} has no JSON form`);
 }
 
-// The dossier is written last: the scorer rebuilds it from this /output and compares bytes.
-writeFileSync(join(out, 'dossier.json'), buildDossier(out, { text_max_bytes: TEXT_MAX_BYTES, screenshots: SCREENSHOT_CAPS, dashboard: { max_files: 400, max_bytes: 4_194_304 } }));
+const sha256Hex = (s: string): string => createHash('sha256').update(s, 'utf8').digest('hex');
 
-const kept = terms.filter((t) => t.kept).map((t) => t.name);
-process.stdout.write(
-  `token radar: ${snapshot.protocols.length} protocols, ${snapshot.watchlist.length} on the watchlist, ${board.length} rows scored (${radar.early_size} early, ${radar.live_size} live set aside)\n` +
-    `token radar: size curve log(mcap) = ${curve.intercept} + ${curve.slope} * log(TVL) from ${curve.live_count} live; LOO miss x${curve.loo_miss} vs flat x${curve.flat_loo_miss}; walk-forward x${curve.walk_miss} vs flat x${curve.flat_walk_miss}\n` +
-    `token radar: terms kept: ${kept.length === 0 ? 'none — log-age, log-chains, growth and category all failed at least one of the two tests' : kept.join(', ')}\n` +
-    `token radar: odds Brier ten-fold ${odds.brier_cv} vs base ${odds.brier_base_cv}; walk-forward ${odds.brier_walk} vs base ${odds.brier_base_walk}; base rate ${odds.base_rate} over ${odds.peers} peers\n` +
-    `token radar: range P25–P75 holds ${Math.round(range.in_p25_p75 * 100)}% of held-out caps (stated 50%), P10–P90 holds ${Math.round(range.in_p10_p90 * 100)}% (stated 80%)\n` +
-    `token radar: verdicts FARM ${radar.verdict_counts.FARM}, MARGINAL ${radar.verdict_counts.MARGINAL}, SKIP ${radar.verdict_counts.SKIP}; ledger ${radar.ledger_total}/${snapshot.protocols.length}\n` +
-    `token radar: rank 1 ${board[0]!.slug} at $${board[0]!.implied_value_usd.toLocaleString('en-US')} (launch $${board[0]!.launch_value_usd.toLocaleString('en-US')} x odds ${board[0]!.launch_odds}); board sha256 ${radar.board_sha256.slice(0, 12)}\n` +
-    `token radar: wrote ${join(out, 'board.json')}, ${join(out, 'data.js')}, ${join(out, 'dashboard')} (${dashboardFiles.length} files), ${join(out, 'screenshots')} (${shots.length} images) and ${join(out, 'dossier.json')}\n`,
-);
+function main(): void {
+  const { input, output } = parseArgs(process.argv.slice(2));
+  const snap = JSON.parse(readFileSync(join(input, 'snapshot.json'), 'utf8')) as Snapshot;
+
+  const { data, report } = buildRadar(snap, (rows: BoardRow[]) => sha256Hex(canonicalJson(rows)));
+  validateBoard(data.rows, snap);
+  const ledgerTotal = data.ledger.reduce((s, r) => s + r.count, 0);
+  if (ledgerTotal !== snap.protocols.length) throw new Error(`ledger total ${ledgerTotal} != ${snap.protocols.length}`);
+  const unclassified = data.ledger.find((r) => r.label === 'Unclassified')?.count ?? 0;
+  if (unclassified !== 0) throw new Error(`Unclassified ledger bucket is ${unclassified}, must be 0`);
+
+  // ---- /output layout
+  if (existsSync(output)) rmSync(output, { recursive: true, force: true });
+  mkdirSync(join(output, 'dashboard'), { recursive: true });
+  mkdirSync(join(output, 'screenshots'), { recursive: true });
+
+  // board.json: the ranked board.
+  writeFileSync(join(output, 'board.json'), `${JSON.stringify({ rows: data.rows })}\n`, 'utf8');
+  // data.js beside the dashboard: the page reads it, the dossier does not carry it.
+  writeFileSync(join(output, 'data.js'), `window.RADAR=${JSON.stringify(data)};\n`, 'utf8');
+
+  // dashboard/: index.html with the method & evidence block baked in at runtime.
+  const template = readFileSync(join(repoRoot, 'dashboard', 'index.html'), 'utf8');
+  if (!template.includes('<!--EVIDENCE-->')) throw new Error('dashboard template lost its <!--EVIDENCE--> placeholder');
+  const evidence = evidenceHtml(report, data.rows, data.live);
+  writeFileSync(join(output, 'dashboard', 'index.html'), template.replace('<!--EVIDENCE-->', evidence), 'utf8');
+  for (const f of ['app.css', 'app.js']) {
+    cpSync(join(repoRoot, 'dashboard', f), join(output, 'dashboard', f));
+  }
+
+  // screenshots/: copied as they are (3 JPEGs rendered from this dashboard).
+  const shots = readdirSync(join(repoRoot, 'screenshots'))
+    .filter((n) => !n.startsWith('.'))
+    .sort();
+  if (shots.length < 3) throw new Error(`need at least 3 screenshots, found ${shots.length}`);
+  for (const s of shots) cpSync(join(repoRoot, 'screenshots', s), join(output, 'screenshots', s));
+
+  // dossier.json, exactly as the scorer's library writes it.
+  const dossier = buildDossier(output, {
+    text_max_bytes: 65536,
+    screenshots: { max: 4, max_bytes: 524288 },
+    dashboard: { max_files: 400, max_bytes: 4194304 },
+  });
+  writeFileSync(join(output, 'dossier.json'), dossier);
+
+  // ---- stats (everything measured, nothing claimed)
+  const dossierJson = JSON.parse(new TextDecoder('utf-8').decode(dossier)) as { text: string };
+  const textBytes = Buffer.byteLength(dossierJson.text, 'utf8');
+  const shotSizes = shots.map((s) => {
+    const st = readFileSync(join(output, 'screenshots', s));
+    return `${s} ${st.length} bytes`;
+  });
+  const f2 = (x: number): string => x.toFixed(2);
+  const f3 = (x: number): string => x.toFixed(3);
+  console.log(`protocols ${report.protocolCount}  watchlist ${report.watchlistCount}  board rows ${data.rows.length}`);
+  console.log(
+    `size curve log(mcap)=${report.baseCurve.intercept.toFixed(4)}+${report.baseCurve.slope.toFixed(4)}*log(TVL) n=${report.baseCurve.n} residSD=${f3(report.residSd)}`,
+  );
+  console.log(
+    `size LOO x${f2(report.baseLoo)} walk x${f2(report.baseWalk)} | flat LOO x${f2(report.flatLoo)} walk x${f2(report.flatWalk)}`,
+  );
+  console.log(
+    `two-segment LOO x${f2(report.twoSeg.loo)} walk x${f2(report.twoSeg.walk)} kept=${report.twoSeg.kept}`,
+  );
+  for (const t of report.termTests) {
+    console.log(`term +${t.name}: LOO x${f2(t.loo)} walk x${f2(t.walk)} kept=${t.kept}`);
+  }
+  console.log(`negative control shuffled growth LOO x${f2(report.shuffledLoo)} (base x${f2(report.baseLoo)})`);
+  console.log(
+    `odds kept [${report.odds.kept.join(',')}] intercept=${f3(report.odds.intercept)} ` +
+      `age=${f3(report.odds.coefs.age ?? 0)} growth=${f3(report.odds.coefs.growth ?? 0)} ` +
+      `tvl=${f3(report.odds.coefs.tvl ?? 0)} category=${f3(report.odds.coefs.category ?? 0)} ` +
+      `baseRate=${(report.odds.baseRate * 100).toFixed(2)}% peers=${report.odds.peers} tokenPeers=${report.odds.tokenPeers} clip=±${report.odds.growthClip}%`,
+  );
+  console.log(
+    `odds Brier CV ${f3(report.odds.cvBrier)} vs base ${f3(report.odds.baseCvBrier)} | walk ${f3(report.odds.walkBrier)} vs base ${f3(report.odds.baseWalkBrier)} | walk2024 ${f3(report.odds.walk2024Brier)} vs base ${f3(report.odds.baseWalk2024Brier)}`,
+  );
+  console.log(
+    `range P10 ${report.range.p10.toFixed(3)} P25 ${report.range.p25.toFixed(3)} P75 ${report.range.p75.toFixed(3)} P90 ${report.range.p90.toFixed(3)} | in50 ${(report.range.inP25P75 * 100).toFixed(1)}% in80 ${(report.range.inP10P90 * 100).toFixed(1)}%`,
+  );
+  console.log(
+    `verdicts FARM ${report.verdictCounts.FARM} MARGINAL ${report.verdictCounts.MARGINAL} SKIP ${report.verdictCounts.SKIP}`,
+  );
+  console.log(
+    `rank1 ${report.rank1.slug} (${report.rank1.name}) implied $${report.rank1.implied.toLocaleString('en-US')} odds ${(report.rank1.odds * 100).toFixed(1)}% launch $${report.rank1.launch.toLocaleString('en-US')}`,
+  );
+  console.log(`ledger: ${report.ledger.map((r) => `${r.label} ${r.count}`).join(' | ')}`);
+  console.log(`dossier text ${textBytes} bytes (cap 65536) | dossier total ${dossier.length} bytes (cap 1572864)`);
+  console.log(`screenshots: ${shotSizes.join(' | ')}`);
+  console.log(`wrote ${output}`);
+}
+
+main();

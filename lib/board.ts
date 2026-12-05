@@ -1,312 +1,402 @@
-// The ranked board: every rankable pre-token protocol, scored by the fitted radar-3 model,
-// sorted, and validated the way the gate will check it. The board is the watchlist plus the
-// whole early radar below the floor, never a hand-picked slice of either.
-//
-// implied = launch value x launch odds, where the launch value is the fitted size curve and the
-// odds are the logistic fit over the snapshot's stand-alone peers. The range around it comes
-// from the leave-one-out residuals of the size curve, so a row's P25–P75 and P10–P90 are the
-// model's own held-out errors, not a guess.
+// Token Radar radar-4: board assembly and validation.
 
 import {
   ageDays,
-  bySlug,
-  finalModel,
+  buildLedger,
+  fitBaseCurve,
   fitOdds,
-  fitSizeCurve,
+  fitTwoSegment,
+  hasTokenRecord,
+  isLiveToken,
+  isPreToken,
   isRankable,
+  isStandalonePeer,
   launchOdds,
-  launchValue,
-  ledger,
+  looMiss,
   looResiduals,
-  rangeTable,
-  type FinalModel,
-  type LedgerGroup,
-  type OddsModel,
-  type RangeTable,
+  oddsContext,
+  predictCurve,
+  rangeStats,
+  shuffledGrowthLoo,
+  testTerm,
+  walkMiss,
+  flatPredictor,
+  type LedgerRow,
+  type OddsCandidate,
+  type OddsFit,
+  type Proto,
+  type RangeStats,
   type SizeCurve,
   type Snapshot,
   type TermTest,
 } from './model.ts';
-import { FARM_PARAMS, farmEconomics, farmSteps, stepText, type FarmEconomics } from './farm.ts';
+import { farmEcon, farmSteps, type FarmEcon } from './farm.ts';
 
-/** One row of board.json: the ranked board's row. */
 export interface BoardRow {
-  rank: number;
   slug: string;
   name: string;
-  category: string | null;
-  chains: string[];
-  tvl_usd: number;
-  change_7d: number | null;
-  mcap_usd: number | null;
-  listed_at: string | null;
-  gecko_id: string | null;
-  symbol: string | null;
-  token_status: 'pre-token';
-  age_days: number | null;
-  launch_value_usd: number;
-  launch_odds: number;
+  rank: number;
   implied_value_usd: number;
-  range_lo_usd: number;
-  range_hi_usd: number;
-  range_p10_usd: number;
-  range_p90_usd: number;
-  farm: FarmEconomics;
   farm_steps: string[];
-}
-
-/** The dashboard's compact view of one row, with the farm economics inline. */
-export interface RadarRow {
-  rank: number;
-  slug: string;
-  name: string;
   category: string | null;
   chains: string[];
   tvl_usd: number;
   change_7d: number | null;
-  listed_at: string | null;
   age_days: number | null;
+  odds: number;
   launch_value_usd: number;
-  launch_odds: number;
-  implied_value_usd: number;
   range_lo_usd: number;
   range_hi_usd: number;
   range_p10_usd: number;
   range_p90_usd: number;
-  verdict: FarmEconomics['verdict'];
+  verdict: 'FARM' | 'MARGINAL' | 'SKIP';
   net_usd: number;
-  usd_per_hour: number;
-  plan_size_usd: number;
+  net_per_hour_usd: number;
+  plan_usd: number;
   hold_days: number;
   gas_usd: number;
-  capital_charge_usd: number;
+  pool_drop_usd: number;
+  share_of_pool: number;
   expected_drop_usd: number;
+  capital_charge_usd: number;
   hours: number;
   watchlist: boolean;
-  farm_steps: string[];
 }
 
-/** A live-token protocol: it already trades, so the board shows the market's own value. */
 export interface LiveRow {
   slug: string;
   name: string;
   category: string | null;
   chains: string[];
   tvl_usd: number;
-  mcap_usd: number | null;
   change_7d: number | null;
+  age_days: number | null;
+  mcap_usd: number;
+  predicted_usd: number;
+  multiple: number;
 }
 
-/** Everything the dashboard needs: the board, the live set, and the fitted model behind it. */
+export interface ModelReport {
+  asOf: string;
+  source: string;
+  floorUsd: number;
+  protocolCount: number;
+  watchlistCount: number;
+  liveCount: number;
+  preCount: number;
+  peerCount: number;
+  tokenPeerCount: number;
+  baseCurve: SizeCurve;
+  baseLoo: number;
+  baseWalk: number;
+  flatLoo: number;
+  flatWalk: number;
+  twoSeg: { loo: number; walk: number; kept: boolean; curve: SizeCurve | null };
+  termTests: TermTest[];
+  shuffledLoo: number;
+  keptCurve: SizeCurve;
+  odds: OddsFit;
+  oddsCandidates: OddsCandidate[];
+  oddsCtxBaseRate: number;
+  range: RangeStats;
+  residSd: number;
+  ledger: LedgerRow[];
+  verdictCounts: { FARM: number; MARGINAL: number; SKIP: number };
+  rank1: { slug: string; name: string; implied: number; odds: number; launch: number };
+}
+
 export interface RadarData {
   as_of: string;
   source: string;
   floor_usd: number;
-  model_version: string;
-  curve: SizeCurve;
+  model: string;
+  counts: {
+    protocols: number;
+    watchlist: number;
+    rows: number;
+    live_rows: number;
+    ledger_total: number;
+  };
+  curve: {
+    intercept: number;
+    slope: number;
+    n: number;
+    resid_sd: number;
+    loo_miss: number;
+    walk_miss: number;
+    flat_loo: number;
+    flat_walk: number;
+    two_segment: { loo: number; walk: number; kept: boolean } | null;
+    kind: string;
+  };
   terms: TermTest[];
-  control: TermTest;
-  odds: OddsModel;
-  range: RangeTable;
-  ledger: LedgerGroup[];
-  ledger_total: number;
-  farm_params: typeof FARM_PARAMS;
+  shuffled_loo: number;
+  odds: {
+    kept: string[];
+    intercept: number;
+    coefs: Record<string, number>;
+    base_rate: number;
+    peers: number;
+    token_peers: number;
+    cv_brier: number;
+    base_cv_brier: number;
+    walk_brier: number;
+    base_walk_brier: number;
+    walk2024_brier: number;
+    base_walk2024_brier: number;
+    growth_clip: number;
+    clip25: { cv: number; walk: number };
+    clip15: { cv: number; walk: number };
+    candidates: OddsCandidate[];
+  };
+  range: RangeStats;
+  ledger: LedgerRow[];
   verdict_counts: { FARM: number; MARGINAL: number; SKIP: number };
-  watchlist_size: number;
-  board_size: number;
-  early_size: number;
-  live_size: number;
   board_sha256: string;
-  rows: RadarRow[];
+  rows: BoardRow[];
   live: LiveRow[];
 }
 
-/** How many live-token protocols the Live token view carries, by market cap. */
-export const LIVE_ROWS = 30;
+export function buildRadar(snap: Snapshot, boardSha256: (rows: BoardRow[]) => string): { data: RadarData; report: ModelReport } {
+  const asOf = snap.as_of;
+  const live = snap.protocols.filter(isLiveToken);
+  const pre = snap.protocols.filter(isPreToken);
+  const peers = snap.protocols.filter(isStandalonePeer);
 
-/** The protocols the board ranks, strongest first, with ranks 1..n. */
-export function buildBoard(snapshot: Snapshot, final: FinalModel, odds: OddsModel, range: RangeTable): BoardRow[] {
-  const index = bySlug(snapshot.protocols);
-  const chosen = new Map<string, (typeof snapshot.protocols)[number]>();
-  // The watchlist is the floor: every slug on it, in full — even the one the rankable rule
-  // would set aside (Saturn, a Stablecoin Wrapper), because the gate requires full coverage.
-  for (const slug of snapshot.watchlist) {
-    const p = index.get(slug);
-    if (p !== undefined) chosen.set(slug, p);
-  }
-  // The early radar: every other rankable pre-token protocol, not a slice by TVL. A protocol the
-  // watchlist leaves out is no worse a subject, so the board carries the whole pre-token universe
-  // the snapshot can rank.
-  for (const p of snapshot.protocols) {
-    if (!chosen.has(p.slug) && isRankable(p)) chosen.set(p.slug, p);
-  }
+  // ---- size curve: base + two-segment candidate + term tests
+  const baseCurve = fitBaseCurve(live);
+  const baseFit = (train: Proto[]) => (p: Proto) => predictCurve(fitBaseCurve(train), p);
+  const baseLoo = looMiss(live, baseFit);
+  const baseWalk = walkMiss(live, asOf, baseFit);
+  const flatLoo = looMiss(live, flatPredictor);
+  const flatWalk = walkMiss(live, asOf, flatPredictor);
 
-  const scored = [...chosen.values()].map((p) => {
-    const age = ageDays(snapshot.as_of, p.listed_at);
-    const launch = launchValue(p, snapshot.as_of, final);
-    const oddsValue = launchOdds(p, snapshot.as_of, odds);
-    const implied = Math.max(1, Math.round(launch * oddsValue));
-    const econ = farmEconomics(p, implied, age);
-    return {
-      p,
-      age,
-      launch: Math.max(1, Math.round(launch)),
-      oddsValue,
-      implied,
-      econ,
+  const twoSegCurve = fitTwoSegment(live);
+  let twoSeg = { loo: NaN, walk: NaN, kept: false, curve: null as SizeCurve | null };
+  if (twoSegCurve) {
+    const fit = (train: Proto[]) => (p: Proto) => {
+      const c = fitTwoSegment(train);
+      return c ? predictCurve(c, p) : predictCurve(fitBaseCurve(train), p);
     };
-  });
-  scored.sort((a, b) => b.implied - a.implied || (a.p.slug < b.p.slug ? -1 : a.p.slug > b.p.slug ? 1 : 0));
-  return scored.map((s, i) => ({
-    rank: i + 1,
-    slug: s.p.slug,
-    name: s.p.name,
-    category: s.p.category,
-    chains: s.p.chains,
-    tvl_usd: s.p.tvl_usd,
-    change_7d: s.p.change_7d,
-    mcap_usd: s.p.mcap_usd,
-    listed_at: s.p.listed_at,
-    gecko_id: s.p.gecko_id,
-    symbol: s.p.symbol,
-    token_status: 'pre-token' as const,
-    age_days: s.age,
-    launch_value_usd: s.launch,
-    launch_odds: Math.round(s.oddsValue * 1000) / 1000,
-    implied_value_usd: s.implied,
-    range_lo_usd: Math.max(1, Math.round(s.implied * Math.exp(range.p25))),
-    range_hi_usd: Math.max(1, Math.round(s.implied * Math.exp(range.p75))),
-    range_p10_usd: Math.max(1, Math.round(s.implied * Math.exp(range.p10))),
-    range_p90_usd: Math.max(1, Math.round(s.implied * Math.exp(range.p90))),
-    farm: s.econ,
-    farm_steps: farmSteps(s.p, s.age, s.econ).map(stepText),
-  }));
-}
+    const loo = looMiss(live, fit);
+    const walk = walkMiss(live, asOf, fit);
+    const kept = loo <= baseLoo * 0.99 && walk <= baseWalk * 0.99;
+    twoSeg = { loo, walk, kept, curve: twoSegCurve };
+  }
 
-/** The live-token protocols, by market cap, for the dashboard's Live token view. */
-export function liveRows(snapshot: Snapshot): LiveRow[] {
-  return snapshot.protocols
-    .filter((p) => !(p.mcap_usd === null && p.gecko_id === null && p.symbol === null) && p.category !== 'CEX')
-    .sort((a, b) => (b.mcap_usd ?? 0) - (a.mcap_usd ?? 0) || b.tvl_usd - a.tvl_usd)
-    .slice(0, LIVE_ROWS)
-    .map((p) => ({
+  const termTests: TermTest[] = (['age', 'chains', 'growth', 'category'] as const).map((t) =>
+    testTerm(live, asOf, t, baseLoo, baseWalk),
+  );
+  const shuffledLoo = shuffledGrowthLoo(live, asOf);
+
+  // The launch curve is the kept curve; nothing was kept unless a variant beat
+  // the base on BOTH tests by at least 1%.
+  const keptCurve = twoSeg.kept && twoSeg.curve ? twoSeg.curve : baseCurve;
+
+  // ---- odds
+  const { fit: odds, candidates } = fitOdds(peers, asOf);
+  const ctx = oddsContext(peers);
+
+  // ---- range from the base curve's LOO residuals
+  const residuals = looResiduals(live);
+  const range = rangeStats(residuals);
+
+  // ---- board: every watchlist slug, plus every other rankable pre-token protocol
+  const watchSet = new Set(snap.watchlist);
+  const bySlug = new Map(snap.protocols.map((p) => [p.slug, p]));
+  const boardProtos: Proto[] = [];
+  for (const slug of snap.watchlist) {
+    const p = bySlug.get(slug);
+    if (!p) throw new Error(`watchlist slug missing from protocols: ${slug}`);
+    boardProtos.push(p);
+  }
+  for (const p of snap.protocols) {
+    if (!watchSet.has(p.slug) && isRankable(p)) boardProtos.push(p);
+  }
+
+  const rows: BoardRow[] = boardProtos.map((p) => {
+    const launch = predictCurve(keptCurve, p);
+    const pOdds = launchOdds(p, asOf, ctx, odds);
+    const implied = Math.max(1, Math.round(launch * pOdds));
+    const econ: FarmEcon = farmEcon(p, asOf, implied);
+    const rangeOf = (q: number): number => Math.max(1, Math.round(implied * Math.exp(q)));
+    return {
       slug: p.slug,
       name: p.name,
+      rank: 0,
+      implied_value_usd: implied,
+      farm_steps: farmSteps(p, econ, implied),
       category: p.category,
       chains: p.chains,
       tvl_usd: p.tvl_usd,
-      mcap_usd: p.mcap_usd,
       change_7d: p.change_7d,
-    }));
-}
+      age_days: ageDays(p, asOf),
+      odds: pOdds,
+      launch_value_usd: Math.round(launch),
+      range_lo_usd: rangeOf(range.p25),
+      range_hi_usd: rangeOf(range.p75),
+      range_p10_usd: rangeOf(range.p10),
+      range_p90_usd: rangeOf(range.p90),
+      verdict: econ.verdict,
+      net_usd: Math.round(econ.netUsd * 100) / 100,
+      net_per_hour_usd: Math.round(econ.perHourUsd * 100) / 100,
+      plan_usd: econ.planUsd,
+      hold_days: econ.holdDays,
+      gas_usd: Math.round(econ.gasUsd * 100) / 100,
+      pool_drop_usd: Math.round(econ.poolDropUsd * 100) / 100,
+      share_of_pool: econ.share,
+      expected_drop_usd: Math.round(econ.expectedDropUsd * 100) / 100,
+      capital_charge_usd: Math.round(econ.capitalChargeUsd * 100) / 100,
+      hours: Math.round(econ.hours * 100) / 100,
+      watchlist: watchSet.has(p.slug),
+    };
+  });
+  rows.sort((a, b) => b.implied_value_usd - a.implied_value_usd || (a.slug < b.slug ? -1 : 1));
+  rows.forEach((r, i) => {
+    r.rank = i + 1;
+  });
 
-/** A board row's compact form for data.js: the same farm plan board.json carries, word for word. */
-export function radarRow(row: BoardRow, watchlist: Set<string>): RadarRow {
-  return {
-    rank: row.rank,
-    slug: row.slug,
-    name: row.name,
-    category: row.category,
-    chains: row.chains,
-    tvl_usd: row.tvl_usd,
-    change_7d: row.change_7d,
-    listed_at: row.listed_at,
-    age_days: row.age_days,
-    launch_value_usd: row.launch_value_usd,
-    launch_odds: row.launch_odds,
-    implied_value_usd: row.implied_value_usd,
-    range_lo_usd: row.range_lo_usd,
-    range_hi_usd: row.range_hi_usd,
-    range_p10_usd: row.range_p10_usd,
-    range_p90_usd: row.range_p90_usd,
-    verdict: row.farm.verdict,
-    net_usd: row.farm.net_usd,
-    usd_per_hour: row.farm.usd_per_hour,
-    plan_size_usd: row.farm.plan_size_usd,
-    hold_days: row.farm.hold_days,
-    gas_usd: row.farm.gas_usd,
-    capital_charge_usd: row.farm.capital_charge_usd,
-    expected_drop_usd: row.farm.expected_drop_usd,
-    hours: row.farm.hours,
-    watchlist: watchlist.has(row.slug),
-    farm_steps: row.farm_steps,
-  };
-}
+  // ---- live rows: top 30 by market cap, excluding CEX
+  const liveRows: LiveRow[] = live
+    .filter((p) => p.category !== 'CEX')
+    .sort((a, b) => b.mcap_usd! - a.mcap_usd!)
+    .slice(0, 30)
+    .map((p) => {
+      const predicted = predictCurve(baseCurve, p);
+      return {
+        slug: p.slug,
+        name: p.name,
+        category: p.category,
+        chains: p.chains,
+        tvl_usd: p.tvl_usd,
+        change_7d: p.change_7d,
+        age_days: ageDays(p, asOf),
+        mcap_usd: p.mcap_usd!,
+        predicted_usd: Math.round(predicted),
+        multiple: Math.round((p.mcap_usd! / predicted) * 100) / 100,
+      };
+    });
 
-/** Fit the model, score the board, and assemble everything the dashboard renders. */
-export function buildRadar(
-  snapshot: Snapshot,
-): { board: BoardRow[]; radar: RadarData; curve: SizeCurve; terms: TermTest[]; odds: OddsModel; range: RangeTable } {
-  const { curve, terms, control } = fitSizeCurve(snapshot);
-  const final = finalModel(snapshot, terms);
-  const odds = fitOdds(snapshot);
-  const range = rangeTable(looResiduals(snapshot, curve));
-  const board = buildBoard(snapshot, final, odds, range);
-  const live = liveRows(snapshot);
-  const watchlist = new Set(snapshot.watchlist);
-  const early = board.filter((r) => !watchlist.has(r.slug)).length;
-  const rankedSlugs = new Set(board.map((r) => r.slug));
-  const ledgerGroups = ledger(snapshot, rankedSlugs);
-  const ledgerTotal = ledgerGroups.reduce((s, g) => s + g.count, 0);
+  const ledger = buildLedger(snap, new Set(rows.map((r) => r.slug)));
   const verdictCounts = { FARM: 0, MARGINAL: 0, SKIP: 0 };
-  for (const r of board) verdictCounts[r.farm.verdict]++;
-  const radar: RadarData = {
-    as_of: snapshot.as_of,
-    source: snapshot.source,
-    floor_usd: snapshot.floor_usd,
-    model_version: 'radar-3',
-    curve,
-    terms,
-    control,
-    odds,
+  for (const r of rows) verdictCounts[r.verdict]++;
+
+  const data: RadarData = {
+    as_of: asOf,
+    source: snap.source,
+    floor_usd: snap.floor_usd,
+    model: 'radar-4',
+    counts: {
+      protocols: snap.protocols.length,
+      watchlist: snap.watchlist.length,
+      rows: rows.length,
+      live_rows: liveRows.length,
+      ledger_total: ledger.reduce((s, r) => s + r.count, 0),
+    },
+    curve: {
+      intercept: baseCurve.intercept,
+      slope: baseCurve.slope,
+      n: baseCurve.n,
+      resid_sd: baseCurve.residSd,
+      loo_miss: baseLoo,
+      walk_miss: baseWalk,
+      flat_loo: flatLoo,
+      flat_walk: flatWalk,
+      two_segment: twoSeg.curve ? { loo: twoSeg.loo, walk: twoSeg.walk, kept: twoSeg.kept } : null,
+      kind: keptCurve.kind,
+    },
+    terms: termTests,
+    shuffled_loo: shuffledLoo,
+    odds: {
+      kept: odds.kept,
+      intercept: odds.intercept,
+      coefs: odds.coefs,
+      base_rate: odds.baseRate,
+      peers: odds.peers,
+      token_peers: odds.tokenPeers,
+      cv_brier: odds.cvBrier,
+      base_cv_brier: odds.baseCvBrier,
+      walk_brier: odds.walkBrier,
+      base_walk_brier: odds.baseWalkBrier,
+      walk2024_brier: odds.walk2024Brier,
+      base_walk2024_brier: odds.baseWalk2024Brier,
+      growth_clip: odds.growthClip,
+      clip25: odds.clip25,
+      clip15: odds.clip15,
+      candidates: candidates,
+    },
     range,
-    ledger: ledgerGroups,
-    ledger_total: ledgerTotal,
-    farm_params: FARM_PARAMS,
+    ledger,
     verdict_counts: verdictCounts,
-    watchlist_size: snapshot.watchlist.length,
-    board_size: board.length,
-    early_size: early,
-    live_size: live.length,
-    board_sha256: '', // filled in by main.ts with the sha256 of the board.json bytes it writes
-    rows: board.map((r) => radarRow(r, watchlist)),
-    live,
+    board_sha256: '',
+    rows,
+    live: liveRows,
   };
-  return { board, radar, curve, terms, odds, range };
+  data.board_sha256 = boardSha256(rows);
+
+  const report: ModelReport = {
+    asOf,
+    source: snap.source,
+    floorUsd: snap.floor_usd,
+    protocolCount: snap.protocols.length,
+    watchlistCount: snap.watchlist.length,
+    liveCount: live.length,
+    preCount: pre.length,
+    peerCount: peers.length,
+    tokenPeerCount: peers.filter(hasTokenRecord).length,
+    baseCurve,
+    baseLoo,
+    baseWalk,
+    flatLoo,
+    flatWalk,
+    twoSeg,
+    termTests,
+    shuffledLoo,
+    keptCurve,
+    odds,
+    oddsCandidates: candidates,
+    oddsCtxBaseRate: ctx.baseRate,
+    range,
+    residSd: baseCurve.residSd,
+    ledger,
+    verdictCounts,
+    rank1: {
+      slug: rows[0]!.slug,
+      name: rows[0]!.name,
+      implied: rows[0]!.implied_value_usd,
+      odds: rows[0]!.odds,
+      launch: rows[0]!.launch_value_usd,
+    },
+  };
+  return { data, report };
 }
 
-/** Why a board is not one the gate will take, or null: coverage, ranks, order, one shared implied value, and farm steps. */
-export function boardIssue(board: BoardRow[], snapshot: Snapshot): string | null {
-  if (board.length < 100 || board.length > 4000) return `the board holds ${board.length} rows, outside 100..4000`;
-  const slugs = new Set(board.map((r) => r.slug));
-  const missing = snapshot.watchlist.filter((s) => !slugs.has(s));
-  if (missing.length > 0) return `the board misses ${missing.length} watchlist slug${missing.length === 1 ? '' : 's'}: ${missing.slice(0, 5).join(', ')}`;
-  const seen = new Set<string>();
-  for (const r of board) {
-    if (seen.has(r.slug)) return `slug ${r.slug} appears twice`;
-    seen.add(r.slug);
-  }
-  const ranks = board.map((r) => r.rank).sort((a, b) => a - b);
-  for (let i = 0; i < ranks.length; i++) if (ranks[i] !== i + 1) return `rank ${i + 1} is ${ranks[i]}`;
-  for (let i = 1; i < board.length; i++) if (board[i]!.implied_value_usd > board[i - 1]!.implied_value_usd) return `row ${i + 1} outranks row ${i} on implied value`;
-  if (board.length >= 2 && board[0]!.implied_value_usd === board[board.length - 1]!.implied_value_usd) {
-    return `all ${board.length} rows share the same implied value $${board[0]!.implied_value_usd}: a board that ranks nothing by value is not a ranking`;
-  }
-  for (const r of board) {
-    const steps = r.farm_steps;
-    if (steps.length < 3 || steps.length > 12) return `${r.slug} has ${steps.length} farm steps`;
-    for (const s of steps) {
-      const t = s.trim();
-      if (t.length < 20 || t.length > 600) return `${r.slug} has a farm step of ${t.length} characters`;
+/** Gate-style validation of the finished board; throws on the first failure. */
+export function validateBoard(rows: BoardRow[], snap: Snapshot): void {
+  if (rows.length < 100 || rows.length > 4000) throw new Error(`board rows ${rows.length} outside 100..4000`);
+  const watchSet = new Set(snap.watchlist);
+  const slugs = new Set<string>();
+  let prev = Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i]!;
+    if (slugs.has(r.slug)) throw new Error(`duplicate slug ${r.slug}`);
+    slugs.add(r.slug);
+    if (r.rank !== i + 1) throw new Error(`rank ${r.rank} at position ${i + 1}`);
+    if (!Number.isInteger(r.implied_value_usd) || r.implied_value_usd < 1 || r.implied_value_usd > 1e14) {
+      throw new Error(`bad implied value for ${r.slug}`);
     }
-    if (!Number.isSafeInteger(r.implied_value_usd) || r.implied_value_usd <= 0) return `${r.slug} has implied value ${r.implied_value_usd}`;
-    if (r.implied_value_usd > 1e14) return `${r.slug} has implied value over the cap`;
-    if (r.range_lo_usd > r.implied_value_usd || r.implied_value_usd > r.range_hi_usd) return `${r.slug} has its implied value outside its P25–P75 range`;
+    if (r.implied_value_usd > prev) throw new Error(`implied rises at rank ${r.rank}`);
+    prev = r.implied_value_usd;
+    if (r.implied_value_usd < r.range_lo_usd || r.implied_value_usd > r.range_hi_usd) {
+      throw new Error(`implied outside [lo,hi] for ${r.slug}`);
+    }
+    if (r.farm_steps.length < 3 || r.farm_steps.length > 12) throw new Error(`farm steps count for ${r.slug}`);
+    for (const s of r.farm_steps) {
+      const t = s.trim();
+      if (t.length < 20 || t.length > 600) throw new Error(`farm step length ${t.length} for ${r.slug}`);
+    }
   }
-  return null;
-}
-
-/** A compact data.js: the dashboard's whole dataset as one script, no fetch and no network. */
-export function dataScript(radar: RadarData): string {
-  return `window.RADAR=${JSON.stringify(radar)};\n`;
+  for (const w of watchSet) if (!slugs.has(w)) throw new Error(`watchlist slug missing from board: ${w}`);
+  const allSame = rows.every((r) => r.implied_value_usd === rows[0]!.implied_value_usd);
+  if (rows.length >= 2 && allSame) throw new Error('all implied values equal');
 }
